@@ -17,6 +17,72 @@ const colors=['#4f6cf0','#f5a74c','#10b981','#ed617a'];
 const localeCodes={kk:'kk-KZ',ru:'ru-KZ',en:'en-GB'};
 const months={kk:['қаң.','ақп.','нау.','сәу.','мам.','мау.','шіл.','там.','қыр.','қаз.','қар.','жел.'],ru:['янв.','февр.','мар.','апр.','мая','июня','июля','авг.','сент.','окт.','нояб.','дек.'],en:['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']};
 const storage='lessonrecovery-v1-';
+const recoveryLabels={
+ kk:{batch:'Бірнеше сабақты болдырмау',start:'Басталу күні',end:'Аяқталу күні',preview:'Болдырылатын сабақтар',protected:'Өткізілген және бекітілген сабақтар сақталады.',before:'Өзгеріске дейін',after:'Өзгерістен кейін',compare:'Кестені салыстыру',changed:'Өзгерді',lessons:'сабақ',empty:'Бұл аралықта болдырылатын сабақ жоқ.'},
+ ru:{batch:'Отменить несколько уроков',start:'Начало периода',end:'Конец периода',preview:'Уроки к отмене',protected:'Проведённые уроки и занятия с фиксированной датой сохраняются.',before:'До восстановления',after:'После восстановления',compare:'Сравнить расписание',changed:'Изменено',lessons:'уроков',empty:'В этом периоде нет уроков, которые можно отменить.'},
+ en:{batch:'Cancel multiple lessons',start:'Start date',end:'End date',preview:'Lessons to cancel',protected:'Completed and fixed lessons are kept.',before:'Before recovery',after:'After recovery',compare:'Compare schedules',changed:'Changed',lessons:'lessons',empty:'No eligible lessons in this date range.'}
+};
+
+function BatchCancellation({plan,lang,t,onCancel}:{plan:Plan;lang:Locale;t:(key:Word)=>string;onCancel:(next:Plan)=>void}){
+ const [start,setStart]=useState('');
+ const [end,setEnd]=useState('');
+ const copy=recoveryLabels[lang];
+ const matching=start&&end&&start<=end?plan.lessons.filter(lesson=>!lesson.fixed&&(lesson.status==='planned'||lesson.status==='recovered')&&lesson.date>=start&&lesson.date<=end).sort((a,b)=>a.date.localeCompare(b.date)):[];
+ const hours=matching.reduce((total,lesson)=>total+lesson.hours,0);
+ return <details className="panel">
+   <summary className="font-semibold">{copy.batch}</summary>
+   <p className="mt-2">{copy.protected}</p>
+   <form onSubmit={event=>{
+     event.preventDefault();
+     if(!matching.length)return;
+     const form=new FormData(event.currentTarget);
+     const reason=String(form.get('reason'));
+     const notes=String(form.get('notes')||'').trim();
+     onCancel(matching.reduce((current,lesson)=>cancel(current,lesson.id,lesson.hours,reason,form.has('transfer'),notes),plan));
+   }}>
+     <div className="form-grid">
+       <label>{copy.start}<input type="date" required value={start} max={end||undefined} onChange={event=>setStart(event.target.value)}/></label>
+       <label>{copy.end}<input type="date" required value={end} min={start||undefined} onChange={event=>setEnd(event.target.value)}/></label>
+       <label>{t('reasons')}<select name="reason">{(['weather','event','illness','other'] as const).map(key=><option key={key} value={key}>{t(key)}</option>)}</select></label>
+       <label>{t('notes')}<input name="notes"/></label>
+       <label className="check"><input type="checkbox" name="transfer" defaultChecked/>{t('transfer')}</label>
+     </div>
+     <div className="my-3" aria-live="polite">
+       {matching.length>0?<><strong>{copy.preview} · {matching.length} {copy.lessons} · {hours} {t('hour')}</strong><ul className="mt-2 space-y-1">{matching.map(lesson=><li key={lesson.id}>{lesson.date} · {plan.topics.find(topic=>topic.id===lesson.topic)?.title} · {lesson.hours} {t('hour')}</li>)}</ul></>:start&&end?<p>{copy.empty}</p>:null}
+     </div>
+     <Button disabled={!matching.length}><CalendarX2 size={16}/>{copy.batch}</Button>
+   </form>
+ </details>;
+}
+
+function ScheduleComparison({plan,scenario,lang,t,pretty}:{plan:Plan;scenario:Scenario;lang:Locale;t:(key:Word)=>string;pretty:(date:string)=>string}){
+ const copy=recoveryLabels[lang];
+ const before=plan.lessons.filter(lesson=>lesson.status!=='done');
+ const after=scenario.scheduled;
+ const dates=[...new Set([...before,...after].map(lesson=>lesson.date))].sort();
+ function summarize(lessons:Lesson[]){
+   const hours=new Map<string,number>();
+   for(const lesson of lessons)if(lesson.status!=='cancelled')hours.set(lesson.topic,(hours.get(lesson.topic)||0)+lesson.hours);
+   return JSON.stringify([...hours].sort(([a],[b])=>a.localeCompare(b)));
+ }
+ function entries(lessons:Lesson[]){
+   return lessons.length?<ul className="space-y-1">{lessons.map(lesson=><li key={lesson.id} className={lesson.status==='cancelled'?'opacity-70':''}>{plan.topics.find(topic=>topic.id===lesson.topic)?.title} · {lesson.hours} {t('hour')}{lesson.status==='cancelled'&&<small className="block">{t('cancelled')}</small>}</li>)}</ul>:'—';
+ }
+ return <details className="mt-3">
+   <summary>{copy.compare}</summary>
+   <div className="table-scroll"><table><thead><tr><th scope="col">{t('date')}</th><th scope="col">{copy.before}</th><th scope="col">{copy.after}</th></tr></thead><tbody>
+     {dates.map(date=>{
+       const left=before.filter(lesson=>lesson.date===date);
+       const right=after.filter(lesson=>lesson.date===date);
+       const changed=summarize(left)!==summarize(right)||left.some(lesson=>lesson.status==='cancelled')&&right.length>0;
+       return <tr key={date} style={changed?{background:'var(--soft)'}:undefined}>
+         <th scope="row">{pretty(date)}{changed&&<small className="block font-semibold text-[var(--accent)]">{copy.changed}</small>}</th>
+         <td className="align-top">{entries(left)}</td><td className="align-top">{entries(right)}</td>
+       </tr>;
+     })}
+   </tbody></table></div>
+ </details>;
+}
 export default function Workspace(){
  const [lang,setLang]=useState<Locale>('kk');
  const [kind,setKind]=useState('algebra');
@@ -123,7 +189,7 @@ export default function Workspace(){
  const reasons=['weather','event','illness','other'].map((key,index)=>({name:t(key as Word),value:cancelled.filter(l=>(l.reason||'other')===key).reduce((n,l)=>n+l.hours,0),color:colors[index]})).filter(r=>r.value);
  const cards=[['total',CalendarDays,'blue'],['done',CircleCheck,'green'],['cancelled',CalendarX2,'amber'],['available',Clock3,'purple']] as const;
  function logo(){return <button className="brand" onClick={()=>navigate('landing')}><span className="brand-icon"><BookOpen size={20}/><i/></span><span>Lesson<span>Recovery</span><small>{t('workspace')}</small></span></button>;}
- function scenarioCards(){return <div className="scenario-grid">{result.scenarios.map(s=><article className="panel scenario" key={s.mode}><span className="scenario-id">{s.mode}</span><h2>{t(s.mode as Word)}</h2><p>{t(s.mode==='A'?'AHelp':s.mode==='B'?'BHelp':'CHelp')}</p><dl>{([[t('moved'),s.moved],[t('changed'),s.changed],[t('completion'),s.completion+'%'],[t('extra'),s.extra],[t('end'),pretty(s.end)]]).map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl><details><summary>{t('calendar')}</summary>{s.scheduled.map(l=><p key={l.id}>{pretty(l.date)} · {plan.topics.find(x=>x.id===l.topic)?.title} · {l.hours} {t('hour')}</p>)}</details><Button onClick={()=>apply(s)}>{t('approve')}</Button></article>)}</div>;}
+ function scenarioCards(){return <div className="scenario-grid">{result.scenarios.map(s=><article className="panel scenario" key={s.mode}><span className="scenario-id">{s.mode}</span><h2>{t(s.mode as Word)}</h2><p>{t(s.mode==='A'?'AHelp':s.mode==='B'?'BHelp':'CHelp')}</p><dl>{([[t('moved'),s.moved],[t('changed'),s.changed],[t('completion'),s.completion+'%'],[t('extra'),s.extra],[t('end'),pretty(s.end)]]).map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl><ScheduleComparison plan={plan} scenario={s} lang={lang} t={t} pretty={pretty}/><Button onClick={()=>apply(s)}>{t('approve')}</Button></article>)}</div>;}
  return <div className="shell">
   <aside className={'sidebar '+(menu?'open':'')}>{logo()}<div className="side-caption">{t('workspace')}</div>
   <div className="workspace-picker"><span className="workspace-icon"><BookOpen size={17}/></span><select aria-label={t('workspace')} value={kind} onChange={e=>e.target.value.startsWith('cloud-')?openCloud(e.target.value):switchDemo(e.target.value)}><option value="algebra">{demo('algebra',lang).plan.subject} · 8 «А»</option><option value="python">{demo('python',lang).plan.subject} · 8 «А»</option>{user&&<option value={'cloud-'+user}>{t('workspace')}</option>}</select></div>
@@ -142,7 +208,7 @@ export default function Workspace(){
    <div className="charts-grid lists"><section className="panel"><div className="panel-heading"><h2>{t('upcoming')}</h2><Button variant="outline" onClick={()=>navigate('calendar')}><CalendarDays size={15}/>{t('calendar')}</Button></div>{upcoming.slice(0,4).map(l=><button className="list-row" key={l.id} onClick={()=>setSelected(l)}><span className="tile blue"><CalendarDays size={17}/></span><div><b>{plan.topics.find(x=>x.id===l.topic)?.title}</b><small>{pretty(l.date)} · {l.hours} {t('hour')}</small></div><ChevronRight size={16}/></button>)}{!upcoming.length&&<p>{t('blank')}</p>}</section><section className="panel"><div className="panel-heading"><h2>{t('affected')}</h2></div>{cancelled.filter(l=>!plan.lessons.some(x=>x.topic===l.topic&&x.status==='recovered')).map(l=><button className="list-row" key={l.id} onClick={()=>navigate('recovery')}><span className="tile amber"><Clock3 size={17}/></span><div><b>{plan.topics.find(x=>x.id===l.topic)?.title}</b><small>{l.hours} {t('hour')}</small></div><ChevronRight size={16}/></button>)}{!cancelled.length&&<p>{t('blank')}</p>}</section></div>
    {page==='analytics'&&<section className="panel"><div className="panel-heading"><h2>{t('workload')}</h2><p>{t('forecast')} · {Math.round(100*plan.lessons.filter(l=>l.status!=='cancelled').reduce((n,l)=>n+l.hours,0)/Math.max(1,stats.total))}%</p></div><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><BarChart data={Object.values(weekly)}><XAxis dataKey="date"/><YAxis allowDecimals={false}/><Tooltip/><Bar dataKey={t('original')} fill="#a5b4fc"/><Bar dataKey={t('current')} fill="#10b981"/></BarChart></ResponsiveContainer></div></section>}{page==='analytics'&&<section className="panel"><h2>{t('history')}</h2>{history.length?history.map((h,i)=><p key={i}>{new Date(h.date).toLocaleString(localeCodes[lang])} · {t(h.action as Word)}</p>):<p>{t('blank')}</p>}</section>}</>}
    {page==='plan'&&<Curriculum plan={plan} t={t} onSave={next=>commit(next,'edit',true)} notify={()=>setToast(t('invalid'))}/>}
-   {page==='calendar'&&<CalendarPane plan={plan} t={t} lang={lang} select={setSelected} move={move} save={next=>commit(next,'calendar')}/>}
+   {page==='calendar'&&<><BatchCancellation key={kind} plan={plan} lang={lang} t={t} onCancel={next=>{commit(next,'cancel');navigate('recovery');}}/><CalendarPane plan={plan} t={t} lang={lang} select={setSelected} move={move} save={next=>commit(next,'calendar')}/></>}
    {page==='recovery'&&<><div className="panel panel-heading"><div><h2>{t('deficit')} · {result.deficit} {t('hour')}</h2><p>{t('extraTip')}</p></div><Button variant="outline" disabled={!history.length} onClick={()=>persist({...data,...undo(history,plan)})}><RotateCcw size={16}/>{t('undo')}</Button></div>{!result.scenarios.length&&<div className="alert"><TriangleAlert size={18}/>{t(result.issues.includes('limit')?'limit':'noScenario')}<Button variant="outline" onClick={()=>navigate('calendar')}>{t('calendar')}</Button></div>}{result.issues.length>0&&<ul className="issues">{result.issues.map(issue=><li key={issue}>{t((issue==='minimum'?'minimumIssue':issue==='fixed'?'fixedIssue':issue) as Word)}</li>)}</ul>}{scenarioCards()}</>}
    {page==='graph'&&<DependencyPane plan={plan} t={t} save={next=>commit(next,'graph')}/>}
    {page==='simulator'&&<section className="panel"><h2>{t('simulation')} · {loss}</h2><div className="button-row">{([['oneLesson',1,false],['oneWeek',4,false],['shortTerm',4,true],['closure',8,false]] as const).map(([key,hours,fromEnd])=><Button key={key} variant="outline" onClick={()=>{setLoss(Math.min(stats.available,hours));setTail(fromEnd);}}>{t(key)}</Button>)}</div><label>{t('simulation')}<input type="range" min="0" max={Math.max(1,stats.available)} value={loss} onChange={e=>setLoss(Number(e.target.value))}/></label><p>{t('deficit')} · {simulation.deficit} {t('hour')}</p><p>{simulation.scenarios.map(s=>t(s.mode as Word)).join(' · ')||t('noScenario')}</p><Button onClick={()=>setSimulations([...simulations,{loss,deficit:simulation.deficit}])}><Plus size={16}/>{t('compare')}</Button><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><BarChart data={[...simulations,{loss,deficit:simulation.deficit}].map(v=>({name:v.loss+' '+t('hour'),[t('deficit')]:v.deficit}))}><XAxis dataKey="name"/><YAxis allowDecimals={false}/><Tooltip/><Bar dataKey={t('deficit')} fill="#4f6cf0" radius={5}/></BarChart></ResponsiveContainer></div></section>}
