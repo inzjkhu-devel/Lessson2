@@ -1,0 +1,52 @@
+name: Deploy LessonRecovery
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: lessonrecovery-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Import project source
+        run: |
+          if [ ! -f package.json ]; then
+            unzip -o LessonRecovery-source.zip
+            node --input-type=module -e "import fs from 'node:fs';const p='next.config.ts';fs.writeFileSync(p,fs.readFileSync(p,'utf8').replace("output:'export'","output:'export',basePath:process.env.NEXT_PUBLIC_BASE_PATH || ''"));"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add app lib public scripts supabase tests .env.example .gitignore eslint.config.mjs next.config.ts package-lock.json package.json PLAN.md postcss.config.mjs README.md tsconfig.json
+            git commit -m 'Import LessonRecovery application source'
+            git push origin HEAD:main
+          fi
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+        env:
+          NEXT_PUBLIC_BASE_PATH: /Lessson2
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: out
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
