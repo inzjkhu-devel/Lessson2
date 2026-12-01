@@ -23,7 +23,7 @@ jobs:
         run: |
           if [ ! -f package.json ]; then
             unzip -o LessonRecovery-source.zip
-            node --input-type=module -e "import fs from 'node:fs';const p='next.config.ts';fs.writeFileSync(p,fs.readFileSync(p,'utf8').replace("output:'export'","output:'export',basePath:process.env.NEXT_PUBLIC_BASE_PATH || ''"));"
+            sed -i "s/output:'export'/output:'export',basePath:process.env.NEXT_PUBLIC_BASE_PATH || ''/" next.config.ts
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git add app lib public scripts supabase tests .env.example .gitignore eslint.config.mjs next.config.ts package-lock.json package.json PLAN.md postcss.config.mjs README.md tsconfig.json
