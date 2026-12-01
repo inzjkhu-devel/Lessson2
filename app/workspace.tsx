@@ -23,6 +23,77 @@ const recoveryLabels={
  en:{batch:'Cancel multiple lessons',start:'Start date',end:'End date',preview:'Lessons to cancel',protected:'Completed and fixed lessons are kept.',before:'Before recovery',after:'After recovery',compare:'Compare schedules',changed:'Changed',lessons:'lessons',empty:'No eligible lessons in this date range.'}
 };
 
+const riskLabels={
+ kk:{title:'Бақылау жұмысына дейінгі қор',intro:'Бақылау жұмысы мен оған қажет тақырыптардың кестесін тексереміз. Әр оқу күні жеке қаралады.',assessment:'Бекітілген бағалау',none:'Алдағы бекітілген бағалау жоқ.',ready:'Ағымдағы кестеде бағалау күнін сақтауға болады.',already:'Қазіргі сағаттармен бағалау күніне дейінгі жоспар табылмады.',unknown:'Іздеу шегіне жетті. Нәтиже анықталмады.',safe:'Бағалау күнін сақтауға болады',risk:'Бағалау күніне қауіп төнеді',chain:'Қажетті тақырыптар',days:'Қауіпсіз күндер',advice:'Бағалауға дейін қосымша сағаттарды растаңыз немесе оқу жоспарын қарап шығыңыз.',noDays:'Бағалауға дейін тексерілетін жоспарланған күндер жоқ.'},
+ ru:{title:'Запас до срыва контрольной',intro:'Проверяем контрольную и необходимые для неё темы. Потеря каждого учебного дня моделируется отдельно.',assessment:'Фиксированное оценивание',none:'Нет предстоящих контрольных с фиксированными датами.',ready:'На текущем расписании контрольную можно сохранить.',already:'При текущей доступности часов выполнить подготовку к контрольной не удаётся.',unknown:'Поиск достиг лимита. Результат не определён.',safe:'Дату контрольной можно сохранить',risk:'Дата контрольной под угрозой',chain:'Необходимые темы',days:'Безопасных дней',advice:'Подтвердите дополнительные часы до контрольной или проверьте учебный план.',noDays:'До контрольной нет запланированных учебных дней для проверки.'},
+ en:{title:'Assessment disruption buffer',intro:'Checks the assessment and its prerequisites. Each teaching day is tested as a separate loss.',assessment:'Fixed assessment',none:'There are no upcoming assessments with fixed dates.',ready:'The date can be kept under the current schedule.',already:'The available hours do not support preparation by this date.',unknown:'The search reached its limit. The result is unknown.',safe:'The assessment date can be kept',risk:'The assessment date is at risk',chain:'Prerequisite topics',days:'Safe days',advice:'Confirm additional hours before the assessment or review the curriculum.',noDays:'There are no scheduled teaching days to test before this assessment.'}
+};
+
+function projectAssessment(plan:Plan,assessment:Lesson){
+ const relevant=new Set<string>();
+ const byId=new Map(plan.topics.map(topic=>[topic.id,topic]));
+ function addPrerequisites(id:string){
+   if(relevant.has(id))return;
+   relevant.add(id);
+   byId.get(id)?.deps.forEach(addPrerequisites);
+ }
+ addPrerequisites(assessment.topic);
+ const topics=plan.topics.filter(topic=>relevant.has(topic.id));
+ const occupied=new Map<string,number>();
+ for(const lesson of plan.lessons){
+   if(relevant.has(lesson.topic)||!(lesson.status==='done'||(lesson.fixed&&lesson.status!=='cancelled')))continue;
+   const date=lesson.status==='done'?lesson.actual||lesson.date:lesson.date;
+   occupied.set(date,(occupied.get(date)||0)+lesson.hours);
+ }
+ const counted=new Map<string,number>();
+ const slots=plan.slots.filter(slot=>slot.date<=assessment.date).sort((a,b)=>Number(a.extra)-Number(b.extra)).filter(slot=>{
+   const count=(counted.get(slot.date)||0)+1;
+   counted.set(slot.date,count);
+   if(count>plan.dailyLimit)return false;
+   const used=occupied.get(slot.date)||0;
+   if(used===0)return true;
+   occupied.set(slot.date,used-1);
+   return false;
+ });
+ const scoped:Plan={...plan,topics,slots,lessons:plan.lessons.filter(lesson=>relevant.has(lesson.topic)&&(lesson.status==='done'||lesson.date<=assessment.date))};
+ const protectsDate=(input:Plan)=>{
+   const result=recover(input,10000);
+   const feasible=result.scenarios.filter(scenario=>scenario.scheduled.some(lesson=>lesson.id===assessment.id&&lesson.date===assessment.date));
+   return {state:feasible.length?'safe':result.issues.includes('limit')?'unknown':'risk',feasible} as const;
+ };
+ const baseline=protectsDate(scoped);
+ const dates=[...new Set(plan.lessons.filter(lesson=>!lesson.fixed&&(lesson.status==='planned'||lesson.status==='recovered')&&lesson.date<assessment.date&&!plan.blocked.includes(lesson.date)&&slots.some(slot=>slot.date===lesson.date)).map(lesson=>lesson.date))]
+   .filter(date=>!plan.lessons.some(lesson=>lesson.date===date&&lesson.fixed&&lesson.status!=='cancelled')).sort();
+ const cases=dates.map(date=>({date,...protectsDate({...scoped,blocked:[...scoped.blocked,date]})}));
+ return {baseline,cases,topics:(topology(topics)||topics).filter(topic=>topic.id!==assessment.topic)};
+}
+
+function AssessmentForecast({plan,lang,t,pretty,openRecovery}:{plan:Plan;lang:Locale;t:(key:Word)=>string;pretty:(date:string)=>string;openRecovery:()=>void}){
+ const [open,setOpen]=useState(false);
+ const [choice,setChoice]=useState('');
+ const copy=riskLabels[lang];
+ const assessments=plan.lessons.filter(lesson=>lesson.fixed&&(lesson.status==='planned'||lesson.status==='recovered')).sort((a,b)=>a.date.localeCompare(b.date));
+ const selected=assessments.find(lesson=>lesson.id===choice)||assessments[0];
+ const forecast=useMemo(()=>open&&selected?projectAssessment(plan,selected):null,[open,plan,selected]);
+ return <details className="panel" onToggle={event=>setOpen(event.currentTarget.open)}>
+   <summary className="font-semibold">{copy.title}</summary>
+   <p className="mt-2">{copy.intro}</p>
+   {!selected?<p className="mt-3">{copy.none}</p>:<div className="form-grid"><label>{copy.assessment}<select value={selected.id} onChange={event=>setChoice(event.target.value)}>{assessments.map(lesson=><option key={lesson.id} value={lesson.id}>{pretty(lesson.date)} · {plan.topics.find(topic=>topic.id===lesson.topic)?.title}</option>)}</select></label></div>}
+   {forecast&&<div className="mt-3 grid gap-3">
+     <p role="status">{copy[forecast.baseline.state==='safe'?'ready':forecast.baseline.state==='risk'?'already':'unknown']}</p>
+     {forecast.topics.length>0&&<p><strong>{copy.chain}</strong> · {forecast.topics.map(topic=>topic.title).join(' · ')}</p>}
+     {forecast.cases.length===0?<p>{copy.noDays}</p>:<>
+       <p><strong>{copy.days} · {forecast.cases.filter(item=>item.state==='safe').length} / {forecast.cases.length}</strong></p>
+       <ul className="grid gap-2">{forecast.cases.map(item=><li key={item.date}><details className="rounded-md border border-[var(--border)] p-2">
+         <summary className={item.state==='risk'?'font-semibold text-[var(--amber)]':'font-semibold'}>{pretty(item.date)} · {copy[item.state]}</summary>
+         <p className="mt-2">{item.state==='safe'?item.feasible.map(scenario=>t(scenario.mode as Word)).join(' · '):item.state==='risk'?copy.advice:copy.unknown}</p>
+       </details></li>)}</ul>
+     </>}
+     <Button variant="outline" onClick={openRecovery}><Sparkles size={16}/>{t('recovery')}</Button>
+   </div>}
+ </details>;
+}
+
 function BatchCancellation({plan,lang,t,onCancel}:{plan:Plan;lang:Locale;t:(key:Word)=>string;onCancel:(next:Plan)=>void}){
  const [start,setStart]=useState('');
  const [end,setEnd]=useState('');
@@ -208,7 +279,7 @@ export default function Workspace(){
    <div className="charts-grid lists"><section className="panel"><div className="panel-heading"><h2>{t('upcoming')}</h2><Button variant="outline" onClick={()=>navigate('calendar')}><CalendarDays size={15}/>{t('calendar')}</Button></div>{upcoming.slice(0,4).map(l=><button className="list-row" key={l.id} onClick={()=>setSelected(l)}><span className="tile blue"><CalendarDays size={17}/></span><div><b>{plan.topics.find(x=>x.id===l.topic)?.title}</b><small>{pretty(l.date)} · {l.hours} {t('hour')}</small></div><ChevronRight size={16}/></button>)}{!upcoming.length&&<p>{t('blank')}</p>}</section><section className="panel"><div className="panel-heading"><h2>{t('affected')}</h2></div>{cancelled.filter(l=>!plan.lessons.some(x=>x.topic===l.topic&&x.status==='recovered')).map(l=><button className="list-row" key={l.id} onClick={()=>navigate('recovery')}><span className="tile amber"><Clock3 size={17}/></span><div><b>{plan.topics.find(x=>x.id===l.topic)?.title}</b><small>{l.hours} {t('hour')}</small></div><ChevronRight size={16}/></button>)}{!cancelled.length&&<p>{t('blank')}</p>}</section></div>
    {page==='analytics'&&<section className="panel"><div className="panel-heading"><h2>{t('workload')}</h2><p>{t('forecast')} · {Math.round(100*plan.lessons.filter(l=>l.status!=='cancelled').reduce((n,l)=>n+l.hours,0)/Math.max(1,stats.total))}%</p></div><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><BarChart data={Object.values(weekly)}><XAxis dataKey="date"/><YAxis allowDecimals={false}/><Tooltip/><Bar dataKey={t('original')} fill="#a5b4fc"/><Bar dataKey={t('current')} fill="#10b981"/></BarChart></ResponsiveContainer></div></section>}{page==='analytics'&&<section className="panel"><h2>{t('history')}</h2>{history.length?history.map((h,i)=><p key={i}>{new Date(h.date).toLocaleString(localeCodes[lang])} · {t(h.action as Word)}</p>):<p>{t('blank')}</p>}</section>}</>}
    {page==='plan'&&<Curriculum plan={plan} t={t} onSave={next=>commit(next,'edit',true)} notify={()=>setToast(t('invalid'))}/>}
-   {page==='calendar'&&<><BatchCancellation key={kind} plan={plan} lang={lang} t={t} onCancel={next=>{commit(next,'cancel');navigate('recovery');}}/><CalendarPane plan={plan} t={t} lang={lang} select={setSelected} move={move} save={next=>commit(next,'calendar')}/></>}
+   {page==='calendar'&&<><AssessmentForecast key={kind} plan={plan} lang={lang} t={t} pretty={pretty} openRecovery={()=>navigate('recovery')}/><BatchCancellation key={kind} plan={plan} lang={lang} t={t} onCancel={next=>{commit(next,'cancel');navigate('recovery');}}/><CalendarPane plan={plan} t={t} lang={lang} select={setSelected} move={move} save={next=>commit(next,'calendar')}/></>}
    {page==='recovery'&&<><div className="panel panel-heading"><div><h2>{t('deficit')} · {result.deficit} {t('hour')}</h2><p>{t('extraTip')}</p></div><Button variant="outline" disabled={!history.length} onClick={()=>persist({...data,...undo(history,plan)})}><RotateCcw size={16}/>{t('undo')}</Button></div>{!result.scenarios.length&&<div className="alert"><TriangleAlert size={18}/>{t(result.issues.includes('limit')?'limit':'noScenario')}<Button variant="outline" onClick={()=>navigate('calendar')}>{t('calendar')}</Button></div>}{result.issues.length>0&&<ul className="issues">{result.issues.map(issue=><li key={issue}>{t((issue==='minimum'?'minimumIssue':issue==='fixed'?'fixedIssue':issue) as Word)}</li>)}</ul>}{scenarioCards()}</>}
    {page==='graph'&&<DependencyPane plan={plan} t={t} save={next=>commit(next,'graph')}/>}
    {page==='simulator'&&<section className="panel"><h2>{t('simulation')} · {loss}</h2><div className="button-row">{([['oneLesson',1,false],['oneWeek',4,false],['shortTerm',4,true],['closure',8,false]] as const).map(([key,hours,fromEnd])=><Button key={key} variant="outline" onClick={()=>{setLoss(Math.min(stats.available,hours));setTail(fromEnd);}}>{t(key)}</Button>)}</div><label>{t('simulation')}<input type="range" min="0" max={Math.max(1,stats.available)} value={loss} onChange={e=>setLoss(Number(e.target.value))}/></label><p>{t('deficit')} · {simulation.deficit} {t('hour')}</p><p>{simulation.scenarios.map(s=>t(s.mode as Word)).join(' · ')||t('noScenario')}</p><Button onClick={()=>setSimulations([...simulations,{loss,deficit:simulation.deficit}])}><Plus size={16}/>{t('compare')}</Button><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><BarChart data={[...simulations,{loss,deficit:simulation.deficit}].map(v=>({name:v.loss+' '+t('hour'),[t('deficit')]:v.deficit}))}><XAxis dataKey="name"/><YAxis allowDecimals={false}/><Tooltip/><Bar dataKey={t('deficit')} fill="#4f6cf0" radius={5}/></BarChart></ResponsiveContainer></div></section>}
