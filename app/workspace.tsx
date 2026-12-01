@@ -161,6 +161,8 @@ export default function Workspace(){
  const [page,setPage]=useState<Page>('overview');
  const [theme,setTheme]=useState(false);
  const [menu,setMenu]=useState(false);
+ const [classPlans,setClassPlans]=useState<{id:string;subject:string;className:string}[]>([]);
+ const addLabel={kk:'Сынып пен пән қосу',ru:'Добавить класс и предмет',en:'Add class and subject'}[lang];
  const [ready,setReady]=useState(false);
  const [toast,setToast]=useState('');
  const [selected,setSelected]=useState<Lesson|null>(null);
@@ -182,13 +184,14 @@ export default function Workspace(){
    const settings=JSON.parse(localStorage.getItem(storage+'settings')||'{}');
    const entry=window.location.hash.slice(1);
    const routes:Page[]=[...pages.map(([key])=>key),'profile','landing'];
-   const localKind=settings.kind==='python'?'python':'algebra';
+   const savedPlans=Object.keys(localStorage).filter(key=>key.startsWith(storage+'class-')).flatMap(key=>{try{const {plan}=JSON.parse(localStorage.getItem(key)||'null');return [{id:key.slice(storage.length),subject:String(plan.subject),className:String(plan.className)}];}catch{return [];}});
+   const localKind=savedPlans.some(p=>p.id===settings.kind)||settings.kind==='python'?settings.kind:'algebra';
    const initial=localStorage.getItem(storage+localKind);
    Promise.resolve().then(()=>{
      if(routes.includes(entry as Page))setPage(entry as Page);
      setTheme(Boolean(settings.theme));setLang(settings.lang||'kk');setKind(localKind);
      setData(initial?JSON.parse(initial):demo(localKind,settings.lang||'kk'));
-     setReady(true);
+     setClassPlans(savedPlans);setReady(true);
    });
    if(!cloud)return;
    const {data:{subscription}}=cloud.auth.onAuthStateChange((_event,session)=>{
@@ -200,7 +203,7 @@ export default function Workspace(){
  useEffect(()=>{
    if(!ready)return;
    if(!kind.startsWith('cloud-'))localStorage.setItem(storage+kind,JSON.stringify(data));
-   localStorage.setItem(storage+'settings',JSON.stringify({kind:kind==='python'?'python':'algebra',lang,theme}));
+   localStorage.setItem(storage+'settings',JSON.stringify({kind:kind.startsWith('cloud-')?'algebra':kind,lang,theme}));
    document.documentElement.dataset.theme=theme?'dark':'light';
    document.documentElement.lang=lang;
  },[data,kind,lang,theme,ready]);
@@ -234,6 +237,20 @@ export default function Workspace(){
    persist({...data,plan:next,original:basis,history:[...history,{date:new Date().toISOString(),action,plan,original}]});
  }
  function navigate(next:Page){setPage(next);setMenu(false);setSelected(null);window.history.replaceState(null,'','#'+next);window.scrollTo({top:0});}
+ function addClass(form:HTMLFormElement){
+   const fields=new FormData(form);
+   const subject=String(fields.get('subject')||'').trim();
+   const className=String(fields.get('className')||'').trim();
+   if(!subject||!className){setToast(t('invalid'));return;}
+   const existing=classPlans.find(p=>p.subject.toLowerCase()===subject.toLowerCase()&&p.className.toLowerCase()===className.toLowerCase());
+   if(existing){switchDemo(existing.id);navigate('plan');return;}
+   const id='class-'+crypto.randomUUID();
+   const empty:Plan={subject,className,term:plan.term,dailyLimit:plan.dailyLimit,topics:[],lessons:[],slots:[],blocked:[]};
+   const next:WorkspaceData={plan:empty,original:empty,history:[],profile:{...profile,subject,classes:className}};
+   try{localStorage.setItem(storage+id,JSON.stringify(next));}catch{setToast(t('invalid'));return;}
+   setClassPlans(previous=>[...previous,{id,subject,className}]);
+   setKind(id);setData(next);navigate('plan');setToast(t('saved'));
+ }
  function switchDemo(next:string){
    const saved=localStorage.getItem(storage+next);
    setKind(next);setData(saved?JSON.parse(saved):demo(next,lang));
@@ -263,10 +280,10 @@ export default function Workspace(){
  function scenarioCards(){return <div className="scenario-grid">{result.scenarios.map(s=><article className="panel scenario" key={s.mode}><span className="scenario-id">{s.mode}</span><h2>{t(s.mode as Word)}</h2><p>{t(s.mode==='A'?'AHelp':s.mode==='B'?'BHelp':'CHelp')}</p><dl>{([[t('moved'),s.moved],[t('changed'),s.changed],[t('completion'),s.completion+'%'],[t('extra'),s.extra],[t('end'),pretty(s.end)]]).map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl><ScheduleComparison plan={plan} scenario={s} lang={lang} t={t} pretty={pretty}/><Button onClick={()=>apply(s)}>{t('approve')}</Button></article>)}</div>;}
  return <div className="shell">
   <aside className={'sidebar '+(menu?'open':'')}>{logo()}<div className="side-caption">{t('workspace')}</div>
-  <div className="workspace-picker"><span className="workspace-icon"><BookOpen size={17}/></span><select aria-label={t('workspace')} value={kind} onChange={e=>e.target.value.startsWith('cloud-')?openCloud(e.target.value):switchDemo(e.target.value)}><option value="algebra">{demo('algebra',lang).plan.subject} · 8 «А»</option><option value="python">{demo('python',lang).plan.subject} · 8 «А»</option>{user&&<option value={'cloud-'+user}>{t('workspace')}</option>}</select></div>
+  <div className="workspace-picker"><span className="workspace-icon"><BookOpen size={17}/></span><select aria-label={t('workspace')} value={kind} onChange={e=>e.target.value.startsWith('cloud-')?openCloud(e.target.value):switchDemo(e.target.value)}><option value="algebra">{demo('algebra',lang).plan.subject} · 8 «А»</option><option value="python">{demo('python',lang).plan.subject} · 8 «А»</option>{classPlans.map(p=><option key={p.id} value={p.id}>{p.subject} · {p.className}</option>)}{user&&<option value={'cloud-'+user}>{t('workspace')}</option>}</select></div>
   {([pages.slice(0,4),pages.slice(4)]).map((group,i)=><nav key={i} aria-label={t(i?'tools':'main')}><p>{t(i?'tools':'main')}</p>{group.map(([key,Icon])=><button key={key} className={page===key?'active':''} onClick={()=>navigate(key)}><Icon size={17}/>{t(key)}{page===key&&<ChevronRight className="chevron" size={14}/>}</button>)}</nav>)}
   <button className="profile-chip" onClick={()=>navigate('profile')}><span>{profile.name.slice(0,1)||<UserRound size={16}/>}</span><strong>{profile.name||t('profile')}<small>{t('teacher')}</small></strong><ChevronRight size={15}/></button></aside>
-  <div className="main"><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile" onClick={()=>setMenu(!menu)} aria-label={t('workspace')}><Menu size={20}/></button><PanelTop size={16}/><span>{t('workspace')}</span><ChevronRight size={14}/><strong>{t(page)}</strong></div><div className="top-actions">{!kind.startsWith('cloud-')&&<span className="demo"><i/>{t('demo')}</span>}<select aria-label={t('language')} value={lang} onChange={e=>changeLanguage(e.target.value as Locale)}><option value="kk">ҚАЗ</option><option value="ru">РУС</option><option value="en">ENG</option></select><button className="icon-button theme" onClick={()=>setTheme(!theme)} aria-label={theme?'Light / Ашық':'Dark / Қараңғы'}>{theme?<Sun size={17}/>:<Moon size={17}/>}</button></div></header>
+  <div className="main"><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile" onClick={()=>setMenu(!menu)} aria-label={t('workspace')}><Menu size={20}/></button><PanelTop size={16}/><span>{t('workspace')}</span><ChevronRight size={14}/><strong>{t(page)}</strong></div><div className="top-actions">{['algebra','python'].includes(kind)&&<span className="demo"><i/>{t('demo')}</span>}<select aria-label={t('language')} value={lang} onChange={e=>changeLanguage(e.target.value as Locale)}><option value="kk">ҚАЗ</option><option value="ru">РУС</option><option value="en">ENG</option></select><button className="icon-button theme" onClick={()=>setTheme(!theme)} aria-label={theme?'Light / Ашық':'Dark / Қараңғы'}>{theme?<Sun size={17}/>:<Moon size={17}/>}</button></div></header>
   <motion.main className="content" key={page} initial={ready?{opacity:0,y:5}:false} animate={{opacity:1,y:0}} transition={{duration:.2}}>
   {page==='overview'&&<>
     <div className="overview-hero"><div className="eyebrow"><span/> {plan.subject||t('workspace')} <b>·</b> {plan.className} <b>·</b> {plan.term} {t('quarter')}</div><h1>{t('greeting')}{profile.name?', '+profile.name.split(' ')[0]:''}!</h1><p>{t('summary')}</p><Button onClick={()=>navigate('recovery')}><Sparkles size={16}/>{t('recovery')}</Button><div className="hero-art" aria-hidden="true"><div/><div/><CalendarDays size={104} strokeWidth={1}/><span><CircleCheck size={24}/></span></div></div>
@@ -284,7 +301,7 @@ export default function Workspace(){
    {page==='graph'&&<DependencyPane plan={plan} t={t} save={next=>commit(next,'graph')}/>}
    {page==='simulator'&&<section className="panel"><h2>{t('simulation')} · {loss}</h2><div className="button-row">{([['oneLesson',1,false],['oneWeek',4,false],['shortTerm',4,true],['closure',8,false]] as const).map(([key,hours,fromEnd])=><Button key={key} variant="outline" onClick={()=>{setLoss(Math.min(stats.available,hours));setTail(fromEnd);}}>{t(key)}</Button>)}</div><label>{t('simulation')}<input type="range" min="0" max={Math.max(1,stats.available)} value={loss} onChange={e=>setLoss(Number(e.target.value))}/></label><p>{t('deficit')} · {simulation.deficit} {t('hour')}</p><p>{simulation.scenarios.map(s=>t(s.mode as Word)).join(' · ')||t('noScenario')}</p><Button onClick={()=>setSimulations([...simulations,{loss,deficit:simulation.deficit}])}><Plus size={16}/>{t('compare')}</Button><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><BarChart data={[...simulations,{loss,deficit:simulation.deficit}].map(v=>({name:v.loss+' '+t('hour'),[t('deficit')]:v.deficit}))}><XAxis dataKey="name"/><YAxis allowDecimals={false}/><Tooltip/><Bar dataKey={t('deficit')} fill="#4f6cf0" radius={5}/></BarChart></ResponsiveContainer></div></section>}
    {page==='reports'&&<Reports data={data} scenarios={result.scenarios} lang={lang} t={t} notify={()=>setToast(t('invalid'))}/>}
-   {page==='profile'&&<ProfilePane profile={profile} t={t} user={user} notify={setToast} save={value=>persist({...data,profile:value,plan:{...plan,subject:value.subject,className:value.classes}})} signOut={()=>{void cloud?.auth.signOut();setCloudData(null);switchDemo('algebra');}}/>}
+   {page==='profile'&&<><section className="panel"><h2>{addLabel}</h2><p>{({kk:'Әр сынып пен пәннің жоспары осы браузерде бөлек сақталады.',ru:'Планы классов и предметов сохраняются отдельно в этом браузере.',en:'Each class and subject has its own plan in this browser.'})[lang]}</p><form className="form-grid" onSubmit={event=>{event.preventDefault();addClass(event.currentTarget);}}><label>{t('subject')}<input name="subject" required maxLength={100}/></label><label>{t('classes')}<input name="className" required maxLength={60}/></label><Button><Plus size={16}/>{addLabel}</Button></form></section><ProfilePane profile={profile} t={t} user={user} notify={setToast} save={value=>{persist({...data,profile:value,plan:{...plan,subject:value.subject,className:value.classes}});if(kind.startsWith('class-'))setClassPlans(items=>items.map(p=>p.id===kind?{...p,subject:value.subject,className:value.classes}:p));}} signOut={()=>{void cloud?.auth.signOut();setCloudData(null);switchDemo('algebra');}}/></>}
    {page==='landing'&&<><div className="overview-hero landing-hero"><div className="eyebrow"><span/>LessonRecovery</div><h1>{t('slogan')}</h1><p>{t('landingText')}</p><div className="button-row"><Button onClick={()=>navigate('profile')}>{t('start')}</Button><Button variant="outline" onClick={()=>navigate('overview')}>{t('demoOpen')}</Button></div><div className="hero-art"><CalendarDays size={130} strokeWidth={1}/></div></div><div className="landing-steps">{(['plan','calendar','recovery'] as const).map((item,i)=><button className="panel" key={item} onClick={()=>navigate(item)}><span className="tile blue">{i===0?<BookOpen/>:i===1?<CalendarDays/>:<Sparkles/>}</span><h2>{t(item)}</h2></button>)}</div><CalendarPane plan={plan} lang={lang} t={t} select={setSelected} move={move} save={next=>commit(next,'calendar')}/><div className="charts-grid"><article className="panel"><h2>{t('manual')}</h2><p>{t('manualText')}</p></article><article className="panel"><h2>{t('automatic')}</h2><p>{t('automaticText')}</p></article></div><div className="panel"><h2>FAQ</h2><details><summary>{t('deficit')}</summary><p>{t('capacity')} {t('extraTip')}</p></details><details><summary>{t('demoOpen')}</summary><p>{t('demo')} · {demo('algebra',lang).plan.subject} / {demo('python',lang).plan.subject}</p></details></div></>}
    </motion.main></div>
    {selected&&<div className="modal-backdrop" onClick={()=>setSelected(null)}><section className="panel modal" role="dialog" aria-modal="true" aria-label={t('lesson')} onClick={e=>e.stopPropagation()}><div className="panel-heading"><div><h2>{plan.topics.find(x=>x.id===selected.topic)?.title}</h2><p>{pretty(selected.date)} · {selected.hours} {t('hour')} · {t(selected.status)}</p></div><button className="icon-button" aria-label={t('close')} onClick={()=>setSelected(null)}><X size={20}/></button></div>{selected.status==='cancelled'&&selected.transfer===false&&<Button type="button" onClick={()=>{commit({...plan,lessons:plan.lessons.map(l=>l.id===selected.id?{...l,transfer:true}:l)},'transfer');setSelected(null);}}>{t('transfer')}</Button>}{['planned','recovered'].includes(selected.status)&&<><form className="form-grid" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);commit({...plan,lessons:plan.lessons.map(l=>l.id===selected.id?{...l,status:'done',actual:String(f.get('actual'))}:l)},'mark');setSelected(null);}}><label>{t('date')}<input name="actual" type="date" defaultValue={selected.actual||selected.date} required/></label><Button variant="outline">{t('mark')}</Button></form>{!selected.fixed&&<form className="form-grid" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);commit(cancel(plan,selected.id,Number(f.get('hours')),String(f.get('reason')),f.has('transfer'),String(f.get('notes'))),'cancel');setSelected(null);}}><label>{t('cancelled')}<input type="number" min="1" max={selected.hours} required defaultValue={selected.hours} name="hours"/></label><label>{t('reasons')}<select name="reason">{(['weather','event','illness','other'] as const).map(k=><option key={k} value={k}>{t(k)}</option>)}</select></label><label>{t('notes')}<input name="notes"/></label><label className="check"><input type="checkbox" name="transfer" defaultChecked/>{t('transfer')}</label><Button>{t('cancel')}</Button></form>}</>}</section></div>}
