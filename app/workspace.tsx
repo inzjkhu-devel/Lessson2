@@ -1,0 +1,156 @@
+'use client';
+import {useEffect,useMemo,useState} from 'react';
+import {Activity,BookOpen,CalendarDays,ChartNoAxesCombined,ChevronRight,Clock3,GitFork,LayoutDashboard,Menu,Moon,Plus,RotateCcw,Sparkles,Sun,TriangleAlert,UserRound,X,FileText,CircleCheck,PanelTop,CalendarX2} from 'lucide-react';
+import {motion} from 'framer-motion';
+import {Area,AreaChart,CartesianGrid,ResponsiveContainer,Tooltip,XAxis,YAxis,PieChart,Pie,Cell,BarChart,Bar} from 'recharts';
+import type {Locale,WorkspaceData,Plan,Lesson,Scenario} from '../lib/model';
+import {translate,type Word} from '../lib/i18n';
+import {demo} from '../lib/demo';
+import {approve,cancel,metrics,recover,topology,undo} from '../lib/engine.mjs';
+import {CalendarPane,DependencyPane} from './visuals';
+import {Curriculum,ProfilePane,Reports} from './forms';
+import {cloud} from '../lib/cloud';
+import {Button} from './ui/button';
+const pages=[['overview',LayoutDashboard],['plan',BookOpen],['calendar',CalendarDays],['recovery',Sparkles],['graph',GitFork],['simulator',Activity],['analytics',ChartNoAxesCombined],['reports',FileText]] as const;
+type Page=typeof pages[number][0]|'profile'|'landing';
+const colors=['#4f6cf0','#f5a74c','#10b981','#ed617a'];
+const localeCodes={kk:'kk-KZ',ru:'ru-KZ',en:'en-GB'};
+const months={kk:['қаң.','ақп.','нау.','сәу.','мам.','мау.','шіл.','там.','қыр.','қаз.','қар.','жел.'],ru:['янв.','февр.','мар.','апр.','мая','июня','июля','авг.','сент.','окт.','нояб.','дек.'],en:['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']};
+const storage='lessonrecovery-v1-';
+export default function Workspace(){
+ const [lang,setLang]=useState<Locale>('kk');
+ const [kind,setKind]=useState('algebra');
+ const [data,setData]=useState<WorkspaceData>(()=>demo('algebra','kk'));
+ const [page,setPage]=useState<Page>('overview');
+ const [theme,setTheme]=useState(false);
+ const [menu,setMenu]=useState(false);
+ const [ready,setReady]=useState(false);
+ const [toast,setToast]=useState('');
+ const [selected,setSelected]=useState<Lesson|null>(null);
+ const [user,setUser]=useState('');
+ const [cloudData,setCloudData]=useState<WorkspaceData|null>(null);
+ const [loss,setLoss]=useState(0);
+ const [tail,setTail]=useState(false);
+ const [simulations,setSimulations]=useState<{loss:number;deficit:number}[]>([]);
+ const t=(key:Word)=>translate(lang,key);
+ const {plan,original,history,profile}=data;
+ const stats=useMemo(()=>metrics(plan),[plan]);
+ const result=useMemo(()=>recover(plan),[plan]);
+ const simulation=useMemo(()=>{let removed=0;const ordered=[...plan.slots].sort((a,b)=>tail?b.date.localeCompare(a.date):a.date.localeCompare(b.date));return recover({...plan,slots:ordered.filter(s=>s.extra||plan.blocked.includes(s.date)||removed++>=loss)});},[plan,loss,tail]);
+ const upcoming=plan.lessons.filter(l=>l.status==='planned'||l.status==='recovered').sort((a,b)=>a.date.localeCompare(b.date));
+ const cancelled=plan.lessons.filter(l=>l.status==='cancelled');
+ const progress=Math.round(100*stats.done/Math.max(1,stats.total));
+ const pretty=(date:string)=>date?Number(date.slice(8,10))+' '+months[lang][Number(date.slice(5,7))-1]:'—';
+ useEffect(()=>{
+   const settings=JSON.parse(localStorage.getItem(storage+'settings')||'{}');
+   const entry=window.location.hash.slice(1);
+   const routes:Page[]=[...pages.map(([key])=>key),'profile','landing'];
+   const localKind=settings.kind==='python'?'python':'algebra';
+   const initial=localStorage.getItem(storage+localKind);
+   Promise.resolve().then(()=>{
+     if(routes.includes(entry as Page))setPage(entry as Page);
+     setTheme(Boolean(settings.theme));setLang(settings.lang||'kk');setKind(localKind);
+     setData(initial?JSON.parse(initial):demo(localKind,settings.lang||'kk'));
+     setReady(true);
+   });
+   if(!cloud)return;
+   const {data:{subscription}}=cloud.auth.onAuthStateChange((_event,session)=>{
+     const id=session?.user.id||'';
+     setUser(id);
+   });
+   return ()=>subscription.unsubscribe();
+ },[]);
+ useEffect(()=>{
+   if(!ready)return;
+   if(!kind.startsWith('cloud-'))localStorage.setItem(storage+kind,JSON.stringify(data));
+   localStorage.setItem(storage+'settings',JSON.stringify({kind:kind==='python'?'python':'algebra',lang,theme}));
+   document.documentElement.dataset.theme=theme?'dark':'light';
+   document.documentElement.lang=lang;
+ },[data,kind,lang,theme,ready]);
+ useEffect(()=>{
+   if(!user||!cloud)return;
+   let active=true;
+   void cloud.from('curriculum_plans').select('snapshot').eq('owner_id',user).eq('label','workspace').maybeSingle().then(({data,error})=>{
+     if(!active)return;
+     if(error){setToast(error.message);return;}
+     if(data?.snapshot){setKind('cloud-'+user);setData(data.snapshot);setCloudData(data.snapshot);}
+     else {void cloud?.auth.getUser().then(({data:{user:account}})=>{if(!active)return;const m=account?.user_metadata;const profile={name:String(m?.name||''),school:String(m?.school||''),subject:String(m?.subject||''),classes:String(m?.classes||''),language:String(m?.language||'kk'),year:String(m?.year||'')};const seed=demo('algebra','kk');const empty={...seed.plan,subject:profile.subject,className:profile.classes,topics:[],lessons:[],slots:[]};setKind('cloud-'+user);const accountData={profile,plan:empty,original:empty,history:[]};setData(accountData);setCloudData(accountData);});}
+   });
+   return ()=>{active=false;};
+ },[user]);
+ useEffect(()=>{
+   if(!toast)return;
+   const timer=setTimeout(()=>setToast(''),3300);
+   return ()=>clearTimeout(timer);
+ },[toast]);
+ function persist(next:WorkspaceData){
+   setData(next);setToast(t('saved'));
+   if(user&&cloud&&kind==='cloud-'+user){
+     setCloudData(next);
+     void cloud.from('curriculum_plans').upsert({owner_id:user,label:'workspace',snapshot:next},{onConflict:'owner_id,label'}).then(({error})=>{if(error)setToast(error.message);});
+   }
+ }
+ function commit(next:Plan,action:Word,baseline=false){
+   if(!topology(next.topics)){setToast(t('dependency'));return;}
+   const newTopics=new Set(next.topics.filter(topic=>!plan.topics.some(existing=>existing.id===topic.id)).map(topic=>topic.id));
+   const basis=baseline?{...original,subject:next.subject,className:next.className,topics:next.topics,lessons:[...original.lessons,...next.lessons.filter(l=>newTopics.has(l.topic)).map(l=>({...l,status:'planned' as const}))]}:original;
+   persist({...data,plan:next,original:basis,history:[...history,{date:new Date().toISOString(),action,plan,original}]});
+ }
+ function navigate(next:Page){setPage(next);setMenu(false);setSelected(null);window.history.replaceState(null,'','#'+next);window.scrollTo({top:0});}
+ function switchDemo(next:string){
+   const saved=localStorage.getItem(storage+next);
+   setKind(next);setData(saved?JSON.parse(saved):demo(next,lang));
+ }
+ function openCloud(next:string){if(cloudData){setKind(next);setData(cloudData);}navigate('profile');}
+ function changeLanguage(next:Locale){
+   setLang(next);
+   if(!history.length&&['algebra','python'].includes(kind))setData(demo(kind,next));
+ }
+ function apply(s:Scenario){commit(approve(plan,s),'approve');}
+ function move(id:string,date:string){
+   const l=plan.lessons.find(x=>x.id===id);
+   if(!l||l.fixed||l.status==='done'||l.status==='cancelled'||plan.blocked.includes(date))return false;
+   const used=plan.lessons.filter(x=>x.id!==id&&x.date===date&&x.status!=='cancelled').reduce((n,x)=>n+x.hours,0);
+   const capacity=Math.min(plan.dailyLimit,plan.slots.filter(x=>x.date===date&&!x.extra).length);
+   const next=plan.lessons.map(x=>x.id===id?{...x,date,status:'recovered' as const}:x);
+   const invalid=plan.topics.some(topic=>topic.deps.some(dep=>next.some(b=>b.topic===topic.id&&b.status!=='cancelled'&&next.some(a=>a.topic===dep&&a.status!=='cancelled'&&a.date>=b.date))));
+   if(used+l.hours>capacity||invalid){setToast(t('invalid'));return false;}
+   commit({...plan,lessons:next},'moved');return true;
+ }
+ const chartDates=[...new Set([...original.lessons,...plan.lessons].map(l=>l.date))].sort();
+ const chart=chartDates.map(date=>({date:pretty(date),[t('original')]:original.lessons.filter(l=>l.date<=date).reduce((n,l)=>n+l.hours,0),[t('done')]:plan.lessons.filter(l=>l.status==='done'&&(l.actual||l.date)<=date).reduce((n,l)=>n+l.hours,0),[t('current')]:plan.lessons.filter(l=>l.status!=='cancelled'&&l.date<=date).reduce((n,l)=>n+l.hours,0)}));
+ const weekly=chartDates.reduce<Record<string,{date:string;[key:string]:string|number}>>((weeks,date)=>{const day=new Date(date+'T12:00:00Z');day.setUTCDate(day.getUTCDate()-(day.getUTCDay()+6)%7);const week=day.toISOString().slice(0,10);const row=weeks[week]??{date:pretty(week),[t('original')]:0,[t('current')]:0};row[t('original')]=Number(row[t('original')])+original.lessons.filter(l=>l.date===date).reduce((n,l)=>n+l.hours,0);row[t('current')]=Number(row[t('current')])+plan.lessons.filter(l=>l.date===date&&l.status!=='cancelled').reduce((n,l)=>n+l.hours,0);weeks[week]=row;return weeks;},{});
+ const reasons=['weather','event','illness','other'].map((key,index)=>({name:t(key as Word),value:cancelled.filter(l=>(l.reason||'other')===key).reduce((n,l)=>n+l.hours,0),color:colors[index]})).filter(r=>r.value);
+ const cards=[['total',CalendarDays,'blue'],['done',CircleCheck,'green'],['cancelled',CalendarX2,'amber'],['available',Clock3,'purple']] as const;
+ function logo(){return <button className="brand" onClick={()=>navigate('landing')}><span className="brand-icon"><BookOpen size={20}/><i/></span><span>Lesson<span>Recovery</span><small>{t('workspace')}</small></span></button>;}
+ function scenarioCards(){return <div className="scenario-grid">{result.scenarios.map(s=><article className="panel scenario" key={s.mode}><span className="scenario-id">{s.mode}</span><h2>{t(s.mode as Word)}</h2><p>{t(s.mode==='A'?'AHelp':s.mode==='B'?'BHelp':'CHelp')}</p><dl>{([[t('moved'),s.moved],[t('changed'),s.changed],[t('completion'),s.completion+'%'],[t('extra'),s.extra],[t('end'),pretty(s.end)]]).map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl><details><summary>{t('calendar')}</summary>{s.scheduled.map(l=><p key={l.id}>{pretty(l.date)} · {plan.topics.find(x=>x.id===l.topic)?.title} · {l.hours} {t('hour')}</p>)}</details><Button onClick={()=>apply(s)}>{t('approve')}</Button></article>)}</div>;}
+ return <div className="shell">
+  <aside className={'sidebar '+(menu?'open':'')}>{logo()}<div className="side-caption">{t('workspace')}</div>
+  <div className="workspace-picker"><span className="workspace-icon"><BookOpen size={17}/></span><select aria-label={t('workspace')} value={kind} onChange={e=>e.target.value.startsWith('cloud-')?openCloud(e.target.value):switchDemo(e.target.value)}><option value="algebra">{demo('algebra',lang).plan.subject} · 8 «А»</option><option value="python">{demo('python',lang).plan.subject} · 8 «А»</option>{user&&<option value={'cloud-'+user}>{t('workspace')}</option>}</select></div>
+  {([pages.slice(0,4),pages.slice(4)]).map((group,i)=><nav key={i} aria-label={t(i?'tools':'main')}><p>{t(i?'tools':'main')}</p>{group.map(([key,Icon])=><button key={key} className={page===key?'active':''} onClick={()=>navigate(key)}><Icon size={17}/>{t(key)}{page===key&&<ChevronRight className="chevron" size={14}/>}</button>)}</nav>)}
+  <button className="profile-chip" onClick={()=>navigate('profile')}><span>{profile.name.slice(0,1)||<UserRound size={16}/>}</span><strong>{profile.name||t('profile')}<small>{t('teacher')}</small></strong><ChevronRight size={15}/></button></aside>
+  <div className="main"><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile" onClick={()=>setMenu(!menu)} aria-label={t('workspace')}><Menu size={20}/></button><PanelTop size={16}/><span>{t('workspace')}</span><ChevronRight size={14}/><strong>{t(page)}</strong></div><div className="top-actions">{!kind.startsWith('cloud-')&&<span className="demo"><i/>{t('demo')}</span>}<select aria-label={t('language')} value={lang} onChange={e=>changeLanguage(e.target.value as Locale)}><option value="kk">ҚАЗ</option><option value="ru">РУС</option><option value="en">ENG</option></select><button className="icon-button theme" onClick={()=>setTheme(!theme)} aria-label={theme?'Light / Ашық':'Dark / Қараңғы'}>{theme?<Sun size={17}/>:<Moon size={17}/>}</button></div></header>
+  <motion.main className="content" key={page} initial={ready?{opacity:0,y:5}:false} animate={{opacity:1,y:0}} transition={{duration:.2}}>
+  {page==='overview'&&<>
+    <div className="overview-hero"><div className="eyebrow"><span/> {plan.subject||t('workspace')} <b>·</b> {plan.className} <b>·</b> {plan.term} {t('quarter')}</div><h1>{t('greeting')}{profile.name?', '+profile.name.split(' ')[0]:''}!</h1><p>{t('summary')}</p><Button onClick={()=>navigate('recovery')}><Sparkles size={16}/>{t('recovery')}</Button><div className="hero-art" aria-hidden="true"><div/><div/><CalendarDays size={104} strokeWidth={1}/><span><CircleCheck size={24}/></span></div></div>
+    <div className="stat-grid">{cards.map(([key,Icon,tone])=><article className="panel stat" key={key}><span className={'tile '+tone}><Icon size={19}/></span><p>{t(key)}</p><strong>{stats[key]}</strong><small>{t('hour')}</small></article>)}</div>
+    <div className={'alert '+(!stats.deficit?'clear':'')}><span className="tile amber">{stats.deficit?<TriangleAlert size={20}/>:<CircleCheck size={20}/>}</span><div><b>{t('deficit')} · {stats.deficit} {t('hour')}</b><p>{stats.total-stats.done} {t('total').toLowerCase()} · {stats.available} {t('available').toLowerCase()} · {stats.recovered} {t('recovered').toLowerCase()}</p></div><Button variant="outline" onClick={()=>navigate('recovery')}>{t('recovery')}<ChevronRight size={15}/></Button></div>
+   </>}
+   {!['overview','landing'].includes(page)&&<div className="page-heading"><div className="eyebrow"><span/> {plan.subject} · {plan.className}</div><h1>{t(page)}</h1></div>}
+   {(page==='overview'||page==='analytics')&&<><div className="charts-grid"><section className="panel chart"><div className="panel-heading"><div><h2>{t('completion')}</h2><p>{t('trend')}</p></div><span className="percent">{progress}%</span></div><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><AreaChart data={chart} margin={{left:-25,right:12,top:12}}><defs><linearGradient id="fill-chart" x2="0" y2="1"><stop offset="0%" stopColor="#4f6cf0" stopOpacity=".30"/><stop offset="100%" stopColor="#4f6cf0" stopOpacity=".02"/></linearGradient></defs><CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="4 5"/><XAxis dataKey="date" minTickGap={24} tickLine={false} axisLine={false} fontSize={11}/><YAxis tickLine={false} axisLine={false} fontSize={11} allowDecimals={false}/><Tooltip/><Area dataKey={t('original')} type="monotone" stroke="#a5b4fc" strokeDasharray="5 5" fill="transparent"/><Area dataKey={t('done')} type="monotone" stroke="#4f6cf0" strokeWidth={2.5} fill="url(#fill-chart)"/>{page==='analytics'&&<Area dataKey={t('current')} type="monotone" stroke="#10b981" fill="transparent"/>}</AreaChart></ResponsiveContainer></div><div className="chart-key"><span><i/>{t('done')}</span><span><i/>{t('original')}</span></div></section>
+   <section className="panel chart"><div className="panel-heading"><div><h2>{t('reasons')}</h2><p>{t('cancelled')}</p></div></div>{reasons.length?<><div className="donut"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={reasons} dataKey="value" innerRadius={46} outerRadius={63} paddingAngle={5} cornerRadius={5} stroke="none">{reasons.map(r=><Cell key={r.name} fill={r.color}/>)}</Pie><Tooltip/></PieChart></ResponsiveContainer><div><strong>{stats.cancelled}</strong><small>{t('hour')}</small></div></div><div className="reason-list">{reasons.map(r=><div key={r.name}><i style={{background:r.color}}/>{r.name}<b>{r.value} {t('hour')}</b></div>)}</div></>:<p>{t('blank')}</p>}</section></div>
+   <div className="charts-grid lists"><section className="panel"><div className="panel-heading"><h2>{t('upcoming')}</h2><Button variant="outline" onClick={()=>navigate('calendar')}><CalendarDays size={15}/>{t('calendar')}</Button></div>{upcoming.slice(0,4).map(l=><button className="list-row" key={l.id} onClick={()=>setSelected(l)}><span className="tile blue"><CalendarDays size={17}/></span><div><b>{plan.topics.find(x=>x.id===l.topic)?.title}</b><small>{pretty(l.date)} · {l.hours} {t('hour')}</small></div><ChevronRight size={16}/></button>)}{!upcoming.length&&<p>{t('blank')}</p>}</section><section className="panel"><div className="panel-heading"><h2>{t('affected')}</h2></div>{cancelled.filter(l=>!plan.lessons.some(x=>x.topic===l.topic&&x.status==='recovered')).map(l=><button className="list-row" key={l.id} onClick={()=>navigate('recovery')}><span className="tile amber"><Clock3 size={17}/></span><div><b>{plan.topics.find(x=>x.id===l.topic)?.title}</b><small>{l.hours} {t('hour')}</small></div><ChevronRight size={16}/></button>)}{!cancelled.length&&<p>{t('blank')}</p>}</section></div>
+   {page==='analytics'&&<section className="panel"><div className="panel-heading"><h2>{t('workload')}</h2><p>{t('forecast')} · {Math.round(100*plan.lessons.filter(l=>l.status!=='cancelled').reduce((n,l)=>n+l.hours,0)/Math.max(1,stats.total))}%</p></div><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><BarChart data={Object.values(weekly)}><XAxis dataKey="date"/><YAxis allowDecimals={false}/><Tooltip/><Bar dataKey={t('original')} fill="#a5b4fc"/><Bar dataKey={t('current')} fill="#10b981"/></BarChart></ResponsiveContainer></div></section>}{page==='analytics'&&<section className="panel"><h2>{t('history')}</h2>{history.length?history.map((h,i)=><p key={i}>{new Date(h.date).toLocaleString(localeCodes[lang])} · {t(h.action as Word)}</p>):<p>{t('blank')}</p>}</section>}</>}
+   {page==='plan'&&<Curriculum plan={plan} t={t} onSave={next=>commit(next,'edit',true)} notify={()=>setToast(t('invalid'))}/>}
+   {page==='calendar'&&<CalendarPane plan={plan} t={t} lang={lang} select={setSelected} move={move} save={next=>commit(next,'calendar')}/>}
+   {page==='recovery'&&<><div className="panel panel-heading"><div><h2>{t('deficit')} · {result.deficit} {t('hour')}</h2><p>{t('extraTip')}</p></div><Button variant="outline" disabled={!history.length} onClick={()=>persist({...data,...undo(history,plan)})}><RotateCcw size={16}/>{t('undo')}</Button></div>{!result.scenarios.length&&<div className="alert"><TriangleAlert size={18}/>{t(result.issues.includes('limit')?'limit':'noScenario')}<Button variant="outline" onClick={()=>navigate('calendar')}>{t('calendar')}</Button></div>}{result.issues.length>0&&<ul className="issues">{result.issues.map(issue=><li key={issue}>{t((issue==='minimum'?'minimumIssue':issue==='fixed'?'fixedIssue':issue) as Word)}</li>)}</ul>}{scenarioCards()}</>}
+   {page==='graph'&&<DependencyPane plan={plan} t={t} save={next=>commit(next,'graph')}/>}
+   {page==='simulator'&&<section className="panel"><h2>{t('simulation')} · {loss}</h2><div className="button-row">{([['oneLesson',1,false],['oneWeek',4,false],['shortTerm',4,true],['closure',8,false]] as const).map(([key,hours,fromEnd])=><Button key={key} variant="outline" onClick={()=>{setLoss(Math.min(stats.available,hours));setTail(fromEnd);}}>{t(key)}</Button>)}</div><label>{t('simulation')}<input type="range" min="0" max={Math.max(1,stats.available)} value={loss} onChange={e=>setLoss(Number(e.target.value))}/></label><p>{t('deficit')} · {simulation.deficit} {t('hour')}</p><p>{simulation.scenarios.map(s=>t(s.mode as Word)).join(' · ')||t('noScenario')}</p><Button onClick={()=>setSimulations([...simulations,{loss,deficit:simulation.deficit}])}><Plus size={16}/>{t('compare')}</Button><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><BarChart data={[...simulations,{loss,deficit:simulation.deficit}].map(v=>({name:v.loss+' '+t('hour'),[t('deficit')]:v.deficit}))}><XAxis dataKey="name"/><YAxis allowDecimals={false}/><Tooltip/><Bar dataKey={t('deficit')} fill="#4f6cf0" radius={5}/></BarChart></ResponsiveContainer></div></section>}
+   {page==='reports'&&<Reports data={data} scenarios={result.scenarios} lang={lang} t={t} notify={()=>setToast(t('invalid'))}/>}
+   {page==='profile'&&<ProfilePane profile={profile} t={t} user={user} notify={setToast} save={value=>persist({...data,profile:value,plan:{...plan,subject:value.subject,className:value.classes}})} signOut={()=>{void cloud?.auth.signOut();setCloudData(null);switchDemo('algebra');}}/>}
+   {page==='landing'&&<><div className="overview-hero landing-hero"><div className="eyebrow"><span/>LessonRecovery</div><h1>{t('slogan')}</h1><p>{t('landingText')}</p><div className="button-row"><Button onClick={()=>navigate('profile')}>{t('start')}</Button><Button variant="outline" onClick={()=>navigate('overview')}>{t('demoOpen')}</Button></div><div className="hero-art"><CalendarDays size={130} strokeWidth={1}/></div></div><div className="landing-steps">{(['plan','calendar','recovery'] as const).map((item,i)=><button className="panel" key={item} onClick={()=>navigate(item)}><span className="tile blue">{i===0?<BookOpen/>:i===1?<CalendarDays/>:<Sparkles/>}</span><h2>{t(item)}</h2></button>)}</div><CalendarPane plan={plan} lang={lang} t={t} select={setSelected} move={move} save={next=>commit(next,'calendar')}/><div className="charts-grid"><article className="panel"><h2>{t('manual')}</h2><p>{t('manualText')}</p></article><article className="panel"><h2>{t('automatic')}</h2><p>{t('automaticText')}</p></article></div><div className="panel"><h2>FAQ</h2><details><summary>{t('deficit')}</summary><p>{t('capacity')} {t('extraTip')}</p></details><details><summary>{t('demoOpen')}</summary><p>{t('demo')} · {demo('algebra',lang).plan.subject} / {demo('python',lang).plan.subject}</p></details></div></>}
+   </motion.main></div>
+   {selected&&<div className="modal-backdrop" onClick={()=>setSelected(null)}><section className="panel modal" role="dialog" aria-modal="true" aria-label={t('lesson')} onClick={e=>e.stopPropagation()}><div className="panel-heading"><div><h2>{plan.topics.find(x=>x.id===selected.topic)?.title}</h2><p>{pretty(selected.date)} · {selected.hours} {t('hour')} · {t(selected.status)}</p></div><button className="icon-button" aria-label={t('close')} onClick={()=>setSelected(null)}><X size={20}/></button></div>{selected.status==='cancelled'&&selected.transfer===false&&<Button type="button" onClick={()=>{commit({...plan,lessons:plan.lessons.map(l=>l.id===selected.id?{...l,transfer:true}:l)},'transfer');setSelected(null);}}>{t('transfer')}</Button>}{['planned','recovered'].includes(selected.status)&&<><form className="form-grid" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);commit({...plan,lessons:plan.lessons.map(l=>l.id===selected.id?{...l,status:'done',actual:String(f.get('actual'))}:l)},'mark');setSelected(null);}}><label>{t('date')}<input name="actual" type="date" defaultValue={selected.actual||selected.date} required/></label><Button variant="outline">{t('mark')}</Button></form>{!selected.fixed&&<form className="form-grid" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);commit(cancel(plan,selected.id,Number(f.get('hours')),String(f.get('reason')),f.has('transfer'),String(f.get('notes'))),'cancel');setSelected(null);}}><label>{t('cancelled')}<input type="number" min="1" max={selected.hours} required defaultValue={selected.hours} name="hours"/></label><label>{t('reasons')}<select name="reason">{(['weather','event','illness','other'] as const).map(k=><option key={k} value={k}>{t(k)}</option>)}</select></label><label>{t('notes')}<input name="notes"/></label><label className="check"><input type="checkbox" name="transfer" defaultChecked/>{t('transfer')}</label><Button>{t('cancel')}</Button></form>}</>}</section></div>}
+   {toast&&<div className="toast" role="status"><CircleCheck size={18}/>{toast}</div>}
+  </div>;
+}
