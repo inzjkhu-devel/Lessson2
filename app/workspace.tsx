@@ -74,7 +74,7 @@ function AssessmentForecast({plan,lang,t,pretty,openRecovery}:{plan:Plan;lang:Lo
  const copy=riskLabels[lang];
  const assessments=plan.lessons.filter(lesson=>lesson.fixed&&(lesson.status==='planned'||lesson.status==='recovered')).sort((a,b)=>a.date.localeCompare(b.date));
  const selected=assessments.find(lesson=>lesson.id===choice)||assessments[0];
- const forecast=useMemo(()=>open&&selected?projectAssessment(plan,selected):null,[open,plan,selected]);
+ const forecast=open&&selected?projectAssessment(plan,selected):null;
  return <details className="panel" onToggle={event=>setOpen(event.currentTarget.open)}>
    <summary className="font-semibold">{copy.title}</summary>
    <p className="mt-2">{copy.intro}</p>
